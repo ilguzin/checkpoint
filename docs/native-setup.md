@@ -13,7 +13,11 @@ curl -fsSL https://checkpoint.example/install.sh -o checkpoint-install.sh
 bash checkpoint-install.sh
 ```
 
-The wizard asks for the IP address, domains (sslip.io is supported), SSH port, and an optional Certbot email address. It runs preflight checks by default. Until a signed release is available, the website explicitly says so; source installation is described below. See [release verification](releases.md).
+The wizard asks for the IP address, domains (sslip.io is supported), SSH port, and an optional Certbot email address. It runs preflight checks by default.
+
+Run the installer as root. If `minisign` is missing, the installer installs it from Ubuntu before verifying the release, including for a preflight-only run. Apt steps wait up to ten minutes for a lock held by unattended upgrades on a freshly booted VPS. Where there is no terminal (some provider web consoles, or `ssh host 'command'` without `-t`), the wizard cannot ask questions; the installer prints the flags to pass instead, with this server's IPv4 filled in.
+
+Preflight reports every problem it finds in one run, each with a suggested fix: DNS records, the public IP, SSH port, leftover packages and paths, other firewalls, and busy ports. A Docker installation is reported with the commands to remove it, because its firewall tables conflict with the UFW policy; setup never removes software on its own. Until a signed release is available, the website explicitly says so; source installation is described below. See [release verification](releases.md).
 
 ## Requirements
 

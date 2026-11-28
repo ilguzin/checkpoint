@@ -146,79 +146,162 @@ def verify_owned(state):
         require(Path(name).is_symlink() and os.readlink(name) == target, f'Managed link changed: {name}')
 
 
+class PreflightError(RuntimeError):
+    def __init__(self, problems):
+        self.problems = problems
+        lines = [f'Preflight found {len(problems)} problem(s); nothing was changed.']
+        for number, (message, fix) in enumerate(problems, 1):
+            lines.append(f'  {number}. {message}')
+            for line in (fix or '').splitlines():
+                lines.append(f'     {line}')
+        super().__init__('\n'.join(lines))
+
+
+DOCKER_PACKAGES = ('docker-ce', 'docker-ce-cli', 'docker-ce-rootless-extras', 'docker-buildx-plugin',
+                   'docker-compose-plugin', 'containerd.io', 'docker.io', 'containerd')
+
+
+def installed_packages(names):
+    result = subprocess.run(['dpkg-query', '-W', '-f', '${Package} ${db:Status-Status}\n', *names],
+                            capture_output=True, text=True)
+    return [line.split()[0] for line in result.stdout.splitlines() if line.endswith(' installed')]
+
+
+def docker_fix():
+    packages = installed_packages(DOCKER_PACKAGES)
+    if not packages:
+        return None
+    containers = subprocess.run(['docker', 'ps', '-aq'], capture_output=True, text=True) if shutil.which('docker') else None
+    count = len(containers.stdout.split()) if containers and containers.returncode == 0 else None
+    containers_note = '' if count is None else (' with no containers' if count == 0 else f' with {count} container(s)')
+    note = 'Docker is installed' + containers_note + '. Checkpoint does not use it, and its rules bypass the host firewall.'
+    if count:
+        return note + '\nMove those containers to another server, or use a fresh VPS.'
+    return (note + ' If you do not need it, remove it:\n'
+            '  systemctl disable --now docker.socket docker.service containerd.service\n'
+            f'  apt-get purge -y {" ".join(packages)}\n'
+            '  nft flush ruleset')
+
+
+def listener_owner(line):
+    names = re.findall(r'\(\("([^"]+)"', line)
+    return names[0] if names else 'an unknown process'
+
+
 def preflight(config, state):
+    # Platform problems make the remaining checks meaningless, so they stop immediately.
     require(os.geteuid() == 0, 'Run as root on the target VPS (also for complete preflight)')
     os_release = dict(line.split('=', 1) for line in Path('/etc/os-release').read_text().splitlines() if '=' in line)
     require(os_release.get('ID', '').strip('"') == 'ubuntu' and
             os_release.get('VERSION_ID', '').strip('"') == '24.04' and platform.machine() == 'x86_64',
             'Supported target: Ubuntu 24.04 LTS amd64 only')
     require(Path('/run/systemd/system').is_dir(), 'A booted systemd host is required')
-    for command in ('ip', 'ss', 'systemctl', 'apt-get', 'useradd'):
+    for command in ('ip', 'ss', 'systemctl', 'apt-get', 'useradd', 'dpkg-query'):
         require(shutil.which(command), f'Missing base OS command: {command}')
-    require(shutil.disk_usage('/').free >= 1024**3, 'At least 1 GiB free disk space is required')
+    # Everything below is collected, so one run reports every problem with its fix.
+    problems = []
+    def check(ok, message, fix=None):
+        if not ok:
+            problems.append((message, fix))
+        return ok
+
+    free = shutil.disk_usage('/').free
+    check(free >= 1024**3, f'Only {free // 1024**2} MiB free on /; at least 1 GiB is required.',
+          'Free some space (apt-get clean, old logs) or use a larger disk.')
     addresses = json.loads(run('ip', '-j', 'address', 'show', capture=True))
-    require(any(a.get('local') == config['ip'] for interface in addresses for a in interface.get('addr_info', [])),
-            'Public IPv4 must be assigned to this host; NAT is not supported in the M0B installer')
+    local = [a.get('local') for interface in addresses for a in interface.get('addr_info', []) if a.get('family') == 'inet']
+    public = [a for a in local if ipaddress.ip_address(a).is_global]
+    check(config['ip'] in local, f'{config["ip"]} is not assigned to this server; NAT is not supported.',
+          f'Use the public IPv4 of this server: --public-ip {public[0]}' if len(public) == 1 else
+          'Public IPv4 addresses on this server: ' + (', '.join(public) or 'none (the provider uses NAT)'))
     for name in ('app', 'rtc', 'turn', 'observer'):
-        found = {item[4][0] for item in socket.getaddrinfo(config[name], 443, type=socket.SOCK_STREAM)}
-        require(found == {config['ip']}, f'DNS for {config[name]} must resolve only to {config["ip"]}; remove AAAA/proxy records')
+        domain = config[name]
+        try:
+            found = {item[4][0] for item in socket.getaddrinfo(domain, 443, type=socket.SOCK_STREAM)}
+        except socket.gaierror:
+            check(False, f'{domain} does not resolve.',
+                  f'Create an A record {domain} -> {config["ip"]} and wait for DNS to update.')
+            continue
+        check(found == {config['ip']}, f'{domain} resolves to {", ".join(sorted(found))}, expected only {config["ip"]}.',
+              f'Point the A record to {config["ip"]}. Remove AAAA records and turn off any CDN proxy for this name.')
     connection = os.environ.get('SSH_CONNECTION', '').split()
-    require(not connection or (len(connection) == 4 and int(connection[3]) == config['ssh_port']),
-            '--ssh-port must match the current SSH connection; firewall was not changed')
+    if len(connection) == 4:
+        check(int(connection[3]) == config['ssh_port'],
+              f'You are connected over SSH port {connection[3]}, but --ssh-port is {config["ssh_port"]}.',
+              f'Pass --ssh-port {connection[3]}, otherwise the firewall would lock you out.')
     if state:
         require(state['config'] == config, 'Installed target differs; M0B does not migrate domains, IPs or SSH ports')
         verify_owned(state)
     else:
-        for path in ['/etc/checkpoint', '/opt/checkpoint', '/var/lib/checkpoint', '/var/lib/checkpoint-observer', '/usr/local/bin/checkpoint',
-                     '/etc/nginx', '/etc/letsencrypt', '/usr/sbin/policy-rc.d',
-                     '/etc/letsencrypt/renewal-hooks/deploy/checkpoint',
-                     *['/etc/systemd/system/' + name + '.service' for name in UNITS]]:
-            require(not os.path.lexists(path), f'Existing path conflicts with clean-host setup: {path}')
+        conflicts = [path for path in ['/etc/checkpoint', '/opt/checkpoint', '/var/lib/checkpoint', '/var/lib/checkpoint-observer',
+                                       '/usr/local/bin/checkpoint', '/etc/nginx', '/etc/letsencrypt', '/usr/sbin/policy-rc.d',
+                                       *['/etc/systemd/system/' + name + '.service' for name in UNITS]]
+                     if os.path.lexists(path)]
+        web = installed_packages(('nginx', 'nginx-common', 'nginx-core', 'certbot', 'apache2'))
+        check(not conflicts, 'This is not a clean server; these paths already exist: ' + ', '.join(conflicts),
+              (f'They belong to installed packages ({", ".join(web)}). If this server does not host other sites:\n'
+               f'  apt-get purge -y {" ".join(web)} && rm -rf /etc/nginx /etc/letsencrypt' if web else
+               'Remove them if they are leftovers, or start from a fresh Ubuntu 24.04 VPS.'))
+        existing = []
         for user in USERS:
             try:
                 pwd.getpwnam(user)
+                existing.append(user)
             except KeyError:
-                continue
-            raise RuntimeError(f'Existing service user: {user}')
+                pass
+        check(not existing, 'Service users already exist: ' + ', '.join(existing),
+              'They are left from an earlier attempt. Remove them with userdel, or use a fresh VPS.')
     ufw_managed = bool(state and state.get('ufw_managed'))
     if not ufw_managed:
         if shutil.which('ufw'):
-            require('Status: inactive' in run('ufw', 'status', capture=True),
-                    'Existing active UFW policy; review it before clean-host setup')
+            active = 'Status: inactive' not in run('ufw', 'status', capture=True)
             added = run('ufw', 'show', 'added', capture=True)
-            require(not any(line.startswith('ufw ') for line in added.splitlines()),
-                    'Existing UFW user rules; refusing to replace policy')
+            custom = any(line.startswith('ufw ') for line in added.splitlines())
+            check(not active and not custom, 'UFW is already ' + ('active' if active else 'configured with custom rules') + '.',
+                  'Setup configures UFW itself. If you have no rules worth keeping:\n  ufw --force reset && ufw disable')
+        docker = docker_fix()
         if shutil.which('nft'):
             tables = json.loads(run('nft', '-j', 'list', 'tables', capture=True)).get('nftables', [])
-            require(not any('table' in item for item in tables), 'Existing firewall tables; no rules were changed')
+            names = [f'{item["table"]["family"]} {item["table"]["name"]}' for item in tables if 'table' in item]
+            check(not names, 'Firewall tables already exist: ' + ', '.join(names),
+                  docker or 'Review them with nft list ruleset. If nothing needs them: nft flush ruleset')
         for command in ('iptables-save', 'ip6tables-save', 'iptables-legacy-save', 'ip6tables-legacy-save'):
             if shutil.which(command):
                 rules = run(command, capture=True)
-                require(not any(line.startswith('-A ') or re.match(r':\S+ (DROP|REJECT)', line)
-                                for line in rules.splitlines()), 'Existing firewall rules; refusing to replace policy')
+                check(not any(line.startswith('-A ') or re.match(r':\S+ (DROP|REJECT)', line) for line in rules.splitlines()),
+                      f'{command} shows existing firewall rules.',
+                      docker or f'Review them with {command}. If nothing needs them, flush them or use a fresh VPS.')
     for command in ('firewalld', 'nftables'):
-        active = subprocess.run(['systemctl', 'is-enabled', command], capture_output=True, text=True)
-        require(active.returncode != 0, f'{command} is enabled; disable/remove its policy explicitly before clean-host setup')
+        enabled = subprocess.run(['systemctl', 'is-enabled', command], capture_output=True, text=True)
+        check(enabled.returncode != 0, f'{command} is enabled; Checkpoint manages the firewall with UFW.',
+              f'systemctl disable --now {command}')
     # An occupied port is accepted only when every reported owner is our systemd service.
     ports = {80, 443, 5349, 7880, 7881, 7882, 8443, 8444, 18180, 18181, 18182}
     listeners = run('ss', '-H', '-lntup', capture=True).splitlines()
-    require(any(line.split()[0] == 'tcp' and len(line.split()) > 4 and
-                line.split()[4].rsplit(':', 1)[-1] == str(config['ssh_port']) for line in listeners),
-            'No TCP listener on --ssh-port; refusing to install a firewall with an unverified administrative port')
+    check(any(line.split()[0] == 'tcp' and len(line.split()) > 4 and
+              line.split()[4].rsplit(':', 1)[-1] == str(config['ssh_port']) for line in listeners),
+          f'Nothing listens on TCP port {config["ssh_port"]}, so the firewall cannot safely keep SSH open.',
+          'Pass the port your SSH server actually uses with --ssh-port.')
     for line in listeners:
         columns = line.split()
         if len(columns) < 5 or not columns[4].rsplit(':', 1)[-1].isdigit():
             continue
         port = int(columns[4].rsplit(':', 1)[-1])
+        owner = listener_owner(line)
         if port not in ports:
             address = columns[4].rsplit(':', 1)[0].strip('[]')
-            local = address == 'localhost' or address.startswith('127.') or address == '::1' or '%lo' in address
-            require(state or local or port in (config['ssh_port'], 68, 546),
-                    f'Existing non-local service on port {port}; this is not a clean VPS')
+            is_local = address == 'localhost' or address.startswith('127.') or address == '::1' or '%lo' in address
+            check(state or is_local or port in (config['ssh_port'], 68, 546),
+                  f'{owner} listens on public port {port}; this is not a clean VPS.',
+                  f'Stop and disable {owner} if this server does not need it, or use a fresh VPS.')
             continue
         pids = re.findall(r'pid=(\d+)', line)
-        require(state and pids and all(any('/' + unit + '.service' in Path('/proc/' + pid + '/cgroup').read_text()
-                                          for unit in UNITS) for pid in pids), f'Port {port} has a foreign listener')
+        check(state and pids and all(any('/' + unit + '.service' in Path('/proc/' + pid + '/cgroup').read_text()
+                                         for unit in UNITS) for pid in pids),
+              f'Port {port} is taken by {owner}; Checkpoint needs it.',
+              f'Stop and disable {owner}, or use a fresh VPS.')
+    if problems:
+        raise PreflightError(problems)
 
 
 def nginx_config(c, tls=True):
@@ -515,8 +598,11 @@ def install_packages():
     require(not policy.exists(), 'Existing package service policy; refusing to replace it')
     atomic(policy, b'#!/bin/sh\nexit 101\n', 0o755)
     try:
-        run('apt-get', 'update')
-        run('apt-get', 'install', '-y', '--no-install-recommends', 'nginx', 'libnginx-mod-stream',
+        # A fresh VPS often runs unattended-upgrades right after boot; wait for its lock.
+        apt = ('apt-get', '-o', 'DPkg::Lock::Timeout=600')
+        print('Installing Ubuntu packages: nginx, certbot, ufw...', flush=True)
+        run(*apt, 'update', '-qq')
+        run(*apt, 'install', '-y', '-qq', '--no-install-recommends', 'nginx', 'libnginx-mod-stream',
             'certbot', 'ca-certificates', 'ufw')
     finally:
         policy.unlink()
@@ -582,8 +668,13 @@ def main():
         with tempfile.TemporaryDirectory(prefix='checkpoint-setup-') as temporary:
             archive = Path(args.livekit_archive) if args.livekit_archive else Path(temporary) / 'livekit.tar.gz'
             if not args.livekit_archive:
-                with urllib.request.urlopen(LIVEKIT_URL, timeout=60) as response, archive.open('wb') as out:
-                    shutil.copyfileobj(response, out)
+                print(f'Downloading LiveKit {LIVEKIT_VERSION}...', flush=True)
+                try:
+                    with urllib.request.urlopen(LIVEKIT_URL, timeout=60) as response, archive.open('wb') as out:
+                        shutil.copyfileobj(response, out)
+                except (urllib.error.URLError, TimeoutError) as error:
+                    raise RuntimeError(f'Cannot download LiveKit from github.com: {getattr(error, "reason", error)}. '
+                                       'Check outbound HTTPS, or pass --livekit-archive with a local copy.')
             require(digest(archive.read_bytes()) == LIVEKIT_SHA256, 'LiveKit archive checksum mismatch')
             livekit = archive_files(archive)
             require(set(livekit) == {'livekit-server', 'LICENSE'}, 'Unexpected upstream archive contents')
@@ -642,14 +733,24 @@ def main():
         if not certificate.exists():
             installer.write('/etc/checkpoint/nginx.conf', nginx_config(config, tls=False), 0o644)
             run('systemctl', 'enable', '--now', 'checkpoint-edge.service')
-            run('certbot', 'certonly', '--non-interactive', '--agree-tos', *certbot_contact(config),
-                '--webroot', '-w', '/var/lib/checkpoint-acme', '--cert-name', 'checkpoint',
-                *[part for name in ('app', 'rtc', 'turn', 'observer') for part in ('-d', config[name])])
+            print("Requesting a Let's Encrypt certificate...", flush=True)
+            try:
+                run('certbot', 'certonly', '--non-interactive', '--agree-tos', *certbot_contact(config),
+                    '--webroot', '-w', '/var/lib/checkpoint-acme', '--cert-name', 'checkpoint',
+                    *[part for name in ('app', 'rtc', 'turn', 'observer') for part in ('-d', config[name])])
+            except subprocess.CalledProcessError:
+                raise RuntimeError("Let's Encrypt could not verify the domains (see the certbot output above). "
+                                   'Usually TCP 80 is closed in the provider firewall, or DNS has not updated yet. '
+                                   'Fix that and rerun the same command; finished steps are kept.')
         installer.write('/etc/checkpoint/nginx.conf', nginx_config(config), 0o644)
         run('nginx', '-t', '-q', '-c', '/etc/checkpoint/nginx.conf')
         run('systemctl', 'enable', '--now', 'checkpoint-edge.service', 'certbot.timer')
         run('systemctl', 'reload', 'checkpoint-edge.service')
-        check_health(config)
+        try:
+            check_health(config)
+        except (urllib.error.URLError, OSError) as error:
+            raise RuntimeError(f'Services started, but the public HTTPS check failed: {getattr(error, "reason", error)}. '
+                               'Check that TCP 443 is open in the provider firewall, then rerun the same command.')
         state['complete'] = True
         installer.save()
         print(f"App: https://{config['app']}\nObserver: https://{config['observer']}")
@@ -663,8 +764,26 @@ def main():
 if __name__ == '__main__':
     try:
         main()
-    except (RuntimeError, OSError, ValueError, KeyError, subprocess.CalledProcessError, tarfile.TarError) as error:
+    except PreflightError as error:
+        print(error, file=sys.stderr)
+        print('Fix these and rerun the same command.', file=sys.stderr)
+        sys.exit(1)
+    except KeyboardInterrupt:
+        print('\nSetup interrupted. Rerun the same command; finished steps are kept.', file=sys.stderr)
+        sys.exit(130)
+    except subprocess.CalledProcessError as error:
+        details = (error.stderr or '').strip()
+        print(f'Setup stopped: command failed with exit code {error.returncode}: {" ".join(map(str, error.cmd))}', file=sys.stderr)
+        if details:
+            print(details[-2000:], file=sys.stderr)
+        print('No data is deleted. Fix the reported condition and rerun the same command.', file=sys.stderr)
+        sys.exit(1)
+    except (RuntimeError, OSError, ValueError, KeyError, tarfile.TarError) as error:
         print(f'Setup stopped: {error}', file=sys.stderr)
-        print('No data is deleted. Fix the reported condition and rerun the same artifact and arguments.', file=sys.stderr)
+        print('No data is deleted. Fix the reported condition and rerun the same command.', file=sys.stderr)
+        sys.exit(1)
+    except Exception as error:
+        print(f'Setup stopped by an unexpected error: {type(error).__name__}: {error}', file=sys.stderr)
+        print('No data is deleted. Please report it at https://github.com/ilguzin/checkpoint/issues with this output.', file=sys.stderr)
         sys.exit(1)
 CHECKPOINT_SETUP_PY

@@ -61,7 +61,7 @@ else:
             prefix='https://github.com/ilguzin/checkpoint/releases/download/v0.1.0/'
             self.assertTrue(url.startswith(prefix),url);return io.BytesIO((self.release/url[len(prefix):]).read_bytes())
         argv=['installer','--public-ip','8.8.4.4','--app-domain','meet.example.com','--rtc-domain','rtc.example.com','--turn-domain','turn.example.com','--observer-domain','status.example.com','--no-email','--apply']
-        with patch('sys.argv',argv),patch('urllib.request.urlopen',side_effect=fetch),patch.dict(os.environ,{'CHECKPOINT_FIXTURE_STATE':str(setup_state)}):
+        with patch('sys.argv',argv),patch('os.geteuid',return_value=0),patch('urllib.request.urlopen',side_effect=fetch),patch.dict(os.environ,{'CHECKPOINT_FIXTURE_STATE':str(setup_state)}):
             source=self.source().replace("Path('/etc/checkpoint/", "Path('"+str(state)+"/")
             exec(compile(source,'installer','exec'),{'__name__':'__main__'})
         self.assertIn('--apply',json.loads((setup_state/'setup.json').read_text()))
@@ -83,3 +83,33 @@ else:
         with patch('builtins.open',return_value=Terminal()):namespace['wizard'](options)
         flags=namespace['setup_arguments'](options)
         self.assertIn('8.8.4.4.sslip.io',flags);self.assertIn('status.8.8.4.4.sslip.io',flags);self.assertIn('--no-email',flags);self.assertNotIn('--apply',flags)
+
+class BootstrapErrorTests(unittest.TestCase):
+    """Error paths that need no signatures: the operator gets a next step instead of a traceback."""
+    def namespace(self):
+        source=TEMPLATE.read_text().replace('__CHECKPOINT_PUBLIC_KEY__','A'*56).replace('__CHECKPOINT_SCHEMA__','5').split("<<'CHECKPOINT_INSTALL_PY'\n",1)[1].rsplit('\nCHECKPOINT_INSTALL_PY',1)[0]
+        namespace={'__name__':'installer'};exec(compile(source,'installer','exec'),namespace);return namespace
+    def test_no_terminal_prints_ready_flags_with_detected_ip(self):
+        ns=self.namespace();ns['local_ipv4']=lambda:['8.8.4.4']
+        text=ns['no_terminal_help']()
+        for expected in ['bash -s -- \\','--public-ip 8.8.4.4','--app-domain 8.8.4.4.sslip.io','--rtc-domain rtc.8.8.4.4.sslip.io','--observer-domain status.8.8.4.4.sslip.io','--no-email','add --apply']:
+            self.assertIn(expected,text)
+        ns['local_ipv4']=lambda:[]
+        self.assertIn('Replace PUBLIC_IPV4',ns['no_terminal_help']())
+    def test_network_errors_are_explained(self):
+        import urllib.error
+        ns=self.namespace()
+        cases=[(urllib.error.HTTPError('https://api.github.com/x',403,'rate',{},None),'rate limit'),
+               (urllib.error.HTTPError('https://github.com/x',404,'missing',{},None),'Not found'),
+               (urllib.error.URLError('Name or service not known'),'Cannot reach github.com')]
+        for error,expected in cases:
+            url='https://api.github.com/x' if 'rate' in expected else 'https://github.com/x'
+            with self.subTest(expected=expected),patch('urllib.request.urlopen',side_effect=error),self.assertRaises(SystemExit) as stopped:
+                ns['fetch'](url,10)
+            self.assertIn(expected,str(stopped.exception.code))
+    def test_non_root_install_stops_before_wizard(self):
+        ns=self.namespace();asked=[]
+        ns['wizard']=lambda options:asked.append(options)
+        with patch('sys.argv',['installer']),patch('os.geteuid',return_value=1000),self.assertRaises(SystemExit) as stopped:
+            ns['main']()
+        self.assertIn('as root',str(stopped.exception.code));self.assertEqual(asked,[])
