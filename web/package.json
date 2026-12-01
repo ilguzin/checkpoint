@@ -9,7 +9,7 @@
     "check:locales": "node scripts/check-locales.mjs"
   },
   "dependencies": {
-    "@livekit/components-react": "2.9.25",
+    "@livekit/components-react": "2.9.26",
     "@livekit/components-styles": "1.2.0",
     "i18next": "27.1.1",
     "livekit-client": "2.23.0",
