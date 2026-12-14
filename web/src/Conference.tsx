@@ -3,7 +3,8 @@ import { DeviceControl } from './DeviceControl';
 import { tr, useLocale, locale, systemError } from './i18n';
 import { RecordingControls } from './Recordings';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { TrackToggle, GridLayout, CarouselLayout, useSpeakingParticipants, RoomAudioRenderer, StartAudio, useConnectionState, useLocalParticipant, useRoomContext, useTracks } from '@livekit/components-react';
+import { TrackToggle, CarouselLayout, useSpeakingParticipants, RoomAudioRenderer, StartAudio, useConnectionState, useLocalParticipant, useRoomContext, useTracks } from '@livekit/components-react';
+import { usePresentation } from './usePresentation';
 import { ConnectionState, RoomEvent, Track, type LocalTrackPublication } from 'livekit-client';
 import { api, errorMessage, type Session } from './api';
 import { MicrophoneIndicator } from './MicrophoneIndicator';
@@ -25,7 +26,8 @@ export function Conference({ session, onLeave, healthURL, devices, onDeviceChang
   const panelTrigger = useRef<HTMLElement | null>(null);
   const panelHeading = useRef<HTMLHeadingElement>(null); const [quality, setQuality] = useState('unknown');
   const tracks = useTracks([{ source: Track.Source.Camera, withPlaceholder: true }, { source: Track.Source.ScreenShare, withPlaceholder: false }]);
-  const screens = tracks.filter(t => t.source === Track.Source.ScreenShare);
+  const screen = tracks.find(t => t.source === Track.Source.ScreenShare);
+  const presentation = usePresentation(!!screen);
   const cameras = tracks.filter(t => t.source === Track.Source.Camera && (session.mode !== 'webinar' || meeting?.members.some(m => m.identity === t.participant.identity && m.canPublish)));
   const speakers = useSpeakingParticipants();
   const [focusedIdentity, setFocusedIdentity] = useState('');
@@ -37,8 +39,11 @@ export function Conference({ session, onLeave, healthURL, devices, onDeviceChang
     return () => clearTimeout(timer);
   }, [candidate, focusedIdentity]);
   const focused = cameras.find(track => track.participant.identity === focusedIdentity) || cameras.find(track => !track.participant.isLocal) || cameras[0];
-  const others = cameras.filter(track => track.participant.identity !== focused?.participant.identity);
+  const thumbnails = screen
+    ? (panel || presentation.expanded ? [] : cameras)
+    : cameras.filter(track => track.participant.identity !== focused?.participant.identity);
   const self = meeting?.members.find(m => m.identity === session.identity);
+  const raisedHands = new Set(meeting?.members.filter(m => m.admitted && m.handAt > 0).map(m => m.identity));
   async function refresh() { const data = await api<Meeting>('/api/meeting', session.session); setMeeting(data); }
   async function action(fn: () => Promise<void>) { setBusy(true); setError(''); try { await fn(); await refresh(); } catch (e) { setError(errorMessage(e)); try { await refresh(); } catch { /* Keep the last known view until the next successful poll. */ } } finally { setBusy(false); } }
   useEffect(() => {
@@ -97,7 +102,9 @@ export function Conference({ session, onLeave, healthURL, devices, onDeviceChang
     } else setOutputMuted(true);
   }
   const screenDisabled = busy || !canShare || (!!meeting?.screenOwner && meeting.screenOwner !== session.identity);
-  return <div className="conference">
+  const expandLabel = presentation.expanded ? tr("Exit full screen") : tr("View shared screen in full screen");
+  const hideControls = presentation.expanded && presentation.idle && !panel && !deviceMenu;
+  return <div className={`conference${presentation.expanded ? ' presenting' : ''}${hideControls ? ' controls-idle' : ''}`}>
     <div className="session-controls" onClick={() => setDeviceMenu(null)}>
       <span className="app-brand-mark call-brand" aria-hidden="true"><CallIcon name="check" /></span>
       <strong className="call-title" title={session.roomName}>{session.roomName}</strong>
@@ -111,9 +118,22 @@ export function Conference({ session, onLeave, healthURL, devices, onDeviceChang
     {error && <p className="call-notice" role="alert">{systemError(error)}</p>}
     {state === ConnectionState.Reconnecting && <p className="call-notice notice">{tr("Reconnecting… Your devices will keep their previous settings.")}</p>}
     <div className={`call-layout ${panel ? 'with-panel' : ''}`}>
-      <main className={`media-stage ${screens.length ? 'has-screen' : ''}`} aria-label={session.mode === 'webinar' ? tr("Webinar stage") : tr("Meeting grid")}>
-        {screens.map(t => <LocalizedTile className="screen-tile" key={t.participant.identity} trackRef={t} />)}
-        {focused ? screens.length ? <GridLayout tracks={cameras} className="camera-strip"><LocalizedTile /></GridLayout> : <div className={`focus-layout ${others.length ? 'has-others' : ''}`}><LocalizedTile className="focused-tile" trackRef={focused} />{others.length > 0 && <CarouselLayout tracks={others} className="lk-carousel participant-filmstrip"><LocalizedTile /></CarouselLayout>}</div> : <div className="stage-empty"><span className="brand-mark">◈</span><h2>{session.mode === 'webinar' ? tr("The stage is ready.") : tr("You are here.")}</h2><p>{session.mode === 'webinar' ? tr("Your host will be with you shortly.") : tr("Invite your team to join the conversation.")}</p></div>}
+      <main className={`media-stage ${screen ? 'has-screen' : ''}`} aria-label={session.mode === 'webinar' ? tr("Webinar stage") : tr("Meeting grid")}>
+        {screen || focused ? <div className={`focus-layout ${thumbnails.length ? 'has-others' : ''}`}>
+          {screen ? <div className="screen-view">
+            <LocalizedTile className="screen-tile" trackRef={screen} />
+            <button type="button" className="screen-expand" aria-label={expandLabel} title={expandLabel}
+              onClick={() => {
+                if (presentation.expanded) presentation.exit();
+                else { setPanel(null); presentation.enter(); }
+              }}>
+              <CallIcon name={presentation.expanded ? 'shrink' : 'expand'} />
+            </button>
+          </div> : <LocalizedTile className="focused-tile" trackRef={focused} raisedHands={raisedHands} />}
+          {thumbnails.length > 0 && <CarouselLayout tracks={thumbnails} orientation={screen ? 'vertical' : panel ? 'horizontal' : undefined} className="lk-carousel participant-filmstrip">
+            <LocalizedTile raisedHands={raisedHands} />
+          </CarouselLayout>}
+        </div> : <div className="stage-empty"><span className="brand-mark">◈</span><h2>{session.mode === 'webinar' ? tr("The stage is ready.") : tr("You are here.")}</h2><p>{session.mode === 'webinar' ? tr("Your host will be with you shortly.") : tr("Invite your team to join the conversation.")}</p></div>}
       </main>
       {panel && <aside className={`call-panel panel-${panel}`} aria-labelledby="call-panel-title">
         <div className="call-panel-heading">

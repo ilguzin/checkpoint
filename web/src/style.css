@@ -77,10 +77,12 @@ summary { cursor: pointer; padding: 12px 0; min-height: 44px; }
 .call-layout { position: relative; display: grid; grid-template-columns: minmax(0,1fr); flex: 1; min-height: 0; overflow: hidden; }
 .call-layout.with-panel { grid-template-columns: minmax(0,1fr) 340px; }
 .media-stage { min-width: 0; min-height: 0; display: grid; grid-template-rows: minmax(0,1fr); padding: 8px 8px 76px; gap: 8px; }
-.media-stage.has-screen { grid-template-rows: minmax(0,1fr) clamp(72px,18dvh,150px); }
-.camera-grid, .camera-strip { height: 100%; min-height: 0; --lk-grid-gap: 8px; }
-.screen-tile { min-height: 0; height: 100%; }
-.screen-tile video { object-fit: contain; }
+.screen-view { position: relative; min-width: 0; min-height: 0; }
+.screen-view .screen-tile { height: 100%; }
+.screen-view .screen-tile video { width: 100%; height: 100%; object-fit: contain; }
+.screen-expand { position: absolute; top: 10px; right: 10px; display: grid; place-items: center; width: 44px; padding: 0; color: white; background: #18221ed9; border-color: #ffffff45; }
+.screen-expand:hover { background: #18221e; }
+.screen-expand:focus-visible { outline-color: white; box-shadow: 0 0 0 8px #18221e; }
 .conference .lk-participant-tile { border-radius: 10px; }
 .stage-empty { display: grid; place-content: center; text-align: center; min-height: 0; padding: 16px; }
 .brand-mark { font-size: 3rem; color: var(--accent); }
@@ -245,10 +247,9 @@ summary { cursor: pointer; padding: 12px 0; min-height: 44px; }
   .session-controls { padding: 0 8px; gap: 6px; min-height: 44px; }
   .header-action { height: 44px; min-height: 44px; width: 36px; padding: 8px; }
   .call-connection > span:last-child { max-width: 82px; overflow: hidden; text-overflow: ellipsis; }
-  .call-layout.with-panel { grid-template-columns: minmax(0,1fr); }
-  .call-panel { position: absolute; z-index: 5; inset: auto 8px max(76px,calc(env(safe-area-inset-bottom) + 68px)); margin: 0; max-height: calc(100% - 88px); height: min(580px,calc(100% - 88px)); border-radius: 16px; box-shadow: 0 -8px 32px #29332918; }
+  .call-layout.with-panel { grid-template: minmax(0,2fr) minmax(min(200px,65%),3fr) / minmax(0,1fr); padding-bottom: max(126px,calc(env(safe-area-inset-bottom) + 118px)); }
+  .call-panel { margin: 0 6px; box-shadow: 0 -8px 32px #29332918; }
   .call-panel .panel-close, .compose-field button { width: 44px; height: 44px; min-height: 44px; }
-  .panel-people { height: auto; min-height: 220px; }
   .call-panel-heading { padding: 6px 8px 6px 16px; min-height: 56px; }
   .panel-scroll { padding-inline: 14px; }
   .member-actions summary { width: 44px; height: 44px; min-height: 44px; }
@@ -257,7 +258,8 @@ summary { cursor: pointer; padding: 12px 0; min-height: 44px; }
   .message-composer { padding: 10px; }
   .compose-field textarea { font-size: 16px; }
   button { min-height: 44px; }
-  .media-stage { padding: 6px 6px 80px; gap: 6px; }
+  .media-stage { padding: 6px 6px max(126px,calc(env(safe-area-inset-bottom) + 118px)); gap: 6px; }
+  .with-panel .media-stage { padding-bottom: 6px; }
   .call-dock { gap: 2px; padding: 6px; bottom: max(8px,env(safe-area-inset-bottom)); border-radius: 16px; }
   .call-dock .lk-control-bar { gap: 2px; }
   .call-dock button { min-width: 44px; width: 44px; min-height: 44px; height: 44px; padding: 11px; }
@@ -280,9 +282,10 @@ summary { cursor: pointer; padding: 12px 0; min-height: 44px; }
 }
 @media (max-height: 480px) and (orientation: landscape) {
   .session-controls { min-height: 40px; }
-  .media-stage { padding-bottom: 68px; }
-  .call-layout.with-panel { grid-template-columns: minmax(0,1fr); }
-  .call-panel { position: absolute; z-index: 5; margin: 0; inset: 4px 8px 68px auto; width: min(340px,75%); height: auto; max-height: none; }
+  .media-stage { padding-bottom: 62px; }
+  .with-panel .media-stage { padding-bottom: 0; }
+  .call-layout.with-panel { grid-template: minmax(0,1fr) / minmax(0,1fr) min(340px,46%); padding-bottom: 62px; }
+  .call-panel { margin: 4px 6px 0 0; }
 }
 
 .language-settings { min-width: 0; }

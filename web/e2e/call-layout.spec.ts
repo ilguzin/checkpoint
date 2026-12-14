@@ -11,6 +11,106 @@ async function join(page: Page, name: string) {
   await expect(page.locator('.call-connection')).toContainText('connected');
   await expect(page.getByRole('button', { name: 'Microphone', exact: true })).toBeVisible();
 }
+test('a raised hand follows the participant from the main tile to the camera strip', async ({ browser }) => {
+  const speaker = await browser.newPage({ permissions: ['camera', 'microphone'] });
+  const viewer = await browser.newPage();
+  try {
+    await join(speaker, 'Taylor');
+    await join(viewer, 'Jordan');
+    const hand = { name: 'Hand raised', exact: true };
+    await speaker.locator('.dock-hand').click();
+    await expect(speaker.locator('.participant-filmstrip').getByRole('img', hand)).toBeVisible();
+    await expect(viewer.locator('.focused-tile').getByRole('img', hand)).toBeVisible();
+    await speaker.bringToFront();
+    await speaker.getByRole('button', { name: 'Camera', exact: true }).click();
+    await speaker.locator('.dock-share').click();
+    await expect(viewer.locator('.screen-tile video')).toBeVisible();
+    const tile = viewer.locator('.participant-filmstrip .lk-participant-tile').filter({ hasText: 'Taylor' });
+    await expect(tile.locator('video')).toBeVisible();
+    await expect(tile.getByRole('img', hand)).toBeVisible();
+    await expect(viewer.getByRole('img', hand)).toHaveCount(1);
+    await speaker.locator('.dock-hand').click();
+    await expect(viewer.getByRole('img', hand)).toHaveCount(0);
+    await speaker.locator('.dock-share').click();
+    await expect(viewer.locator('.focused-tile')).toBeVisible();
+  } finally { await speaker.close(); await viewer.close(); }
+});
+
+test('screen sharing keeps the presentation visible across layout changes', async ({ browser }) => {
+  const presenter = await browser.newPage({ permissions: ['camera', 'microphone'] });
+  const viewer = await browser.newPage({ permissions: ['camera', 'microphone'] });
+  try {
+    await join(presenter, 'Morgan');
+    await join(viewer, 'Riley');
+    const strip = viewer.locator('.participant-filmstrip');
+    const chat = viewer.locator('.dock-chat');
+    const screen = viewer.locator('.screen-tile');
+    const expand = viewer.getByRole('button', { name: 'View shared screen in full screen' });
+    async function enterFullscreen() {
+      await expand.click();
+      await expect.poll(() => viewer.evaluate(() => !!document.fullscreenElement)).toBe(true);
+    }
+    await expect(strip).toHaveAttribute('data-lk-orientation', 'vertical');
+    await chat.click();
+    await expect(strip).toHaveAttribute('data-lk-orientation', 'horizontal');
+    const speaker = (await viewer.locator('.focused-tile').boundingBox())!;
+    expect((await strip.boundingBox())!.y).toBeGreaterThanOrEqual(speaker.y + speaker.height);
+    await expect(expand).toHaveCount(0);
+
+    await presenter.bringToFront();
+    await presenter.locator('.dock-share').click();
+    await expect(screen.locator('video')).toBeVisible();
+    await expect(strip).toHaveCount(0);
+    // Browsers without the Fullscreen API still support the in-tab layout.
+    await presenter.evaluate(() => Object.defineProperty(document, 'fullscreenEnabled', { value: false }));
+    await presenter.locator('.screen-expand').click();
+    await expect(presenter.locator('.session-controls')).toBeHidden();
+    await presenter.keyboard.press('Escape');
+    await expect(presenter.locator('.session-controls')).toBeVisible();
+    await viewer.bringToFront();
+    await chat.click();
+    for (const [width, height] of [[1280, 900], [390, 844], [844, 390]]) {
+      await viewer.setViewportSize({ width, height });
+      await expect(strip.locator('.lk-participant-tile')).toHaveCount(2);
+      await expect(strip).toHaveAttribute('data-lk-orientation', 'vertical');
+      const image = (await screen.boundingBox())!;
+      expect((await strip.boundingBox())!.x).toBeGreaterThanOrEqual(image.x + image.width);
+      await expect(expand).toBeInViewport();
+      await chat.click();
+      await expect(strip).toHaveCount(0);
+      const shared = (await screen.boundingBox())!;
+      const panel = (await viewer.locator('.call-panel').boundingBox())!;
+      expect(shared.x + shared.width <= panel.x || shared.y + shared.height <= panel.y).toBe(true);
+      await chat.click();
+    }
+    await viewer.setViewportSize({ width: 1280, height: 900 });
+    await enterFullscreen();
+    await expect(strip).toHaveCount(0);
+    await expect(viewer.locator('.session-controls')).toBeHidden();
+    const dock = viewer.locator('.call-dock');
+    await viewer.mouse.move(240, 200);
+    await expect(dock).toHaveCSS('opacity', '0');
+    await viewer.mouse.move(320, 240);
+    await expect(dock).toHaveCSS('opacity', '1');
+    await viewer.getByRole('button', { name: 'Choose Microphone' }).click();
+    await expect(viewer.getByRole('menu', { name: 'Choose Microphone' })).toBeVisible();
+    await chat.click();
+    await expect(viewer.getByRole('complementary', { name: 'Chat' })).toBeVisible();
+    await chat.click();
+    await viewer.getByRole('button', { name: 'Exit full screen' }).click();
+    await expect(strip).toBeVisible();
+    await expect.poll(() => viewer.evaluate(() => !!document.fullscreenElement)).toBe(false);
+    await enterFullscreen();
+    await viewer.evaluate(() => document.exitFullscreen());
+    await expect(expand).toBeVisible();
+    await enterFullscreen();
+    await presenter.locator('.dock-share').click();
+    await expect(screen).toHaveCount(0);
+    await expect(viewer.locator('.focused-tile')).toBeVisible();
+    await expect.poll(() => viewer.evaluate(() => !!document.fullscreenElement)).toBe(false);
+  } finally { await presenter.close(); await viewer.close(); }
+});
+
 test('floating controls preserve video space and output mute is independent of the microphone', async ({ browser }) => {
   const one = await browser.newContext({ permissions: ['camera', 'microphone'] });
   const two = await browser.newContext({ permissions: ['camera', 'microphone'] });

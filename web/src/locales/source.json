@@ -397,6 +397,8 @@
   "webinar": "text_da0ef5dcf6c6",
   "AI-generated · Not reviewed": "text_244432a9fa7e",
   "Screen share": "text_3c1cea35e701",
+  "View shared screen in full screen": "screenExpand",
+  "Exit full screen": "screenCollapse",
   "Camera is off": "text_c709e29de8b7",
   "microphone": "text_d7f4d3ccee7a",
   "camera": "text_89e8b9518d92",

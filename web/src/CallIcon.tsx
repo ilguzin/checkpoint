@@ -1,6 +1,8 @@
 import type { ReactNode } from 'react';
-type Name = 'history' | 'settings' | 'screen' | 'hand' | 'people' | 'chat' | 'questions' | 'more' | 'leave' | 'manage' | 'info' | 'audio' | 'audioOff' | 'close' | 'microphone' | 'camera' | 'send' | 'check' | 'down';
+type Name = 'history' | 'settings' | 'screen' | 'expand' | 'shrink' | 'hand' | 'people' | 'chat' | 'questions' | 'more' | 'leave' | 'manage' | 'info' | 'audio' | 'audioOff' | 'close' | 'microphone' | 'camera' | 'send' | 'check' | 'down';
 const shapes: Record<Name, ReactNode> = {
+  expand: <path d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5" />,
+  shrink: <path d="M4 9h5V4m6 0v5h5M4 15h5v5m6 0v-5h5" />,
   history: <><path d="M3 10a9 9 0 1 1 1.8 8M3 4v6h6M12 7v5l3 2" /></>,
   settings: <><path d="M3 7h3m6 0h9M3 17h9m6 0h3" /><circle cx="9" cy="7" r="3" /><circle cx="15" cy="17" r="3" /></>,
   close: <path d="m6 6 12 12M18 6 6 18" />,

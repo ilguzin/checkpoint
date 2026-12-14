@@ -3,14 +3,18 @@
 .app-brand-mark { display: inline-grid; place-items: center; width: 25px; height: 25px; flex: none; background: var(--accent); color: #fffefb; border-radius: 8px; }
 .app-brand-mark svg { width: 17px; height: 17px; }
 .app [data-lk-theme="default"], .device-check-dialog [data-lk-theme="default"] { --lk-fg: #2a302b; --lk-fg2: #697265; --lk-fg3: #697265; --lk-control-fg: #2a302b; --lk-control-bg: #edece6; --lk-control-hover-bg: #e9efe4; --lk-connection-excellent: #42644b; }
-.focus-layout { display: grid; height: 100%; min-height: 0; min-width: 0; gap: 10px; }
+.focus-layout { display: grid; grid-template: minmax(0,1fr) / minmax(0,1fr); height: 100%; min-height: 0; min-width: 0; gap: 10px; }
 .focus-layout.has-others { grid-template-columns: minmax(0,1fr) clamp(150px,21%,260px); }
+.with-panel .focus-layout.has-others { grid-template: minmax(0,1fr) clamp(80px,16dvh,144px) / minmax(0,1fr); }
 .focused-tile { min-width: 0; min-height: 0; height: 100%; }
 .participant-filmstrip { min-height: 0; min-width: 0; --lk-grid-gap: 10px; }
 .conference .lk-participant-tile { background: #edece6; border: 1px solid #d9ddd2; border-radius: 16px; }
 .conference .lk-participant-placeholder { background: radial-gradient(ellipse at center,#f9faf5,#e9ece3); }
 .tile-avatar { display: grid; place-items: center; width: clamp(56px,12vw,120px); aspect-ratio: 1; border-radius: 50%; color: #42644b; background: #d9e3d0; font-size: clamp(24px,4vw,44px); font-weight: 550; letter-spacing: -.04em; }
 .participant-filmstrip .tile-avatar { width: 56px; font-size: 24px; }
+.tile-hand { position: absolute; top: 10px; left: 10px; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; background: #ffda85; color: #543609; box-shadow: 0 1px 5px #23190038; }
+.participant-filmstrip .tile-hand { top: 6px; left: 6px; width: 26px; height: 26px; }
+.participant-filmstrip .tile-hand svg { width: 17px; height: 17px; }
 .conference .lk-participant-metadata { color: #fffefb; }
 .conference .lk-participant-metadata-item { background: #26332bba; border-radius: 7px; }
 .conference .lk-participant-tile[data-lk-speaking="true"] { box-shadow: inset 0 0 0 2px #42644b; }
@@ -37,9 +41,12 @@
 .call-panel .people-group > p { margin: 0 0 8px; font-size: 11px; color: var(--muted); }
 .people-group-hands { border-bottom: 1px solid var(--border); padding-bottom: 12px; }
 @media (max-width: 760px) {
-  .focus-layout.has-others { grid-template-columns: minmax(0,1fr); grid-template-rows: minmax(0,1fr) 112px; }
+  .media-stage:not(.has-screen) .focus-layout.has-others { grid-template: minmax(0,1fr) min(112px,40%) / minmax(0,1fr); }
+  .has-screen .focus-layout.has-others { grid-template-columns: minmax(0,1fr) clamp(88px,24%,150px); gap: 6px; }
+  .has-screen .participant-filmstrip .lk-participant-metadata-item { min-width: 0; font-size: 11px; }
+  .has-screen .participant-filmstrip .lk-participant-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .has-screen .participant-filmstrip .lk-connection-quality { display: none; }
   .participant-filmstrip { --lk-grid-gap: 6px; }
-  .media-stage { padding-bottom: max(126px,calc(env(safe-area-inset-bottom) + 118px)); }
   .call-dock { flex-direction: column; gap: 5px; padding: 6px; }
   .dock-devices { padding: 0; margin: 0; border: 0; gap: 6px; }
   .dock-actions { gap: 2px; }
@@ -49,19 +56,27 @@
   .call-dock .dock-hand, .call-dock .dock-questions { display: none; }
   .small-screen-hand { display: inline-flex; }
   .mobile-share, .small-screen-chat, .small-screen-people { display: none; }
-  .call-panel { bottom: max(126px,calc(env(safe-area-inset-bottom) + 118px)); max-height: calc(100% - 138px); height: min(580px,calc(100% - 138px)); }
-  .panel-people { height: auto; }
   .recording-tooltip, .recording-popover, .recording-error { top: auto; bottom: max(128px,calc(env(safe-area-inset-bottom) + 120px)); max-height: calc(100dvh - 200px); }
 }
 @media (max-width: 360px) {
   .call-dock .dock-actions button { min-width: 39px; width: 39px; padding: 9px; }
 }
 @media (max-height: 480px) and (orientation: landscape) {
-  .focus-layout.has-others { grid-template-columns: minmax(0,1fr) 150px; grid-template-rows: minmax(0,1fr); }
+  .media-stage:not(.has-screen) .focus-layout.has-others { grid-template: minmax(0,1fr) / minmax(0,1fr) 150px; }
+  .with-panel .media-stage:not(.has-screen) .focus-layout.has-others { grid-template: minmax(0,1fr) min(88px,40%) / minmax(0,1fr); }
   .call-dock { flex-direction: row; }
   .call-dock button { min-width: 34px; width: 34px; min-height: 34px; height: 34px; padding: 7px; }
   .call-dock .recording-action { width: 34px; }
   .call-dock .device-menu-trigger { min-height: 34px; }
-  .media-stage { padding-bottom: 62px; }
-  .call-panel { bottom: 62px; max-height: calc(100% - 66px); }
 }
+
+/* Overlay controls on the shared image without reserving a footer. */
+.conference.presenting { position: fixed; inset: 0; background: #111; }
+.presenting .session-controls, .presenting .screen-tile .lk-participant-metadata { display: none; }
+.presenting .media-stage { padding: 0; }
+.presenting .screen-tile, .presenting .screen-tile video { background: #111; border: 0; border-radius: 0; }
+.presenting .call-dock { box-shadow: 0 4px 24px #0004; }
+.presenting .call-dock, .presenting .screen-expand { transition: opacity .18s ease; }
+.controls-idle .call-dock:not(:hover):not(:has(:focus-visible)),
+.controls-idle .screen-expand:not(:focus-visible) { opacity: 0; pointer-events: none; }
+.controls-idle .screen-view { cursor: none; }
