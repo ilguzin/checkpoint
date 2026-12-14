@@ -1,22 +1,42 @@
-import { test, expect, type Page } from '@playwright/test';
+import { test as base, expect, type Page } from '@playwright/test';
 import { readFileSync, mkdirSync } from 'node:fs';
 const enabled = process.env.CHECKPOINT_NATIVE_TEST === '1';
 const cfg = enabled ? JSON.parse(readFileSync('../.dev/native/access.json', 'utf8')) : {};
+// Closing a browser can leave participants in LiveKit while it waits for a
+// reconnect. Give each test its own meeting, including on retries.
+const test = base.extend<{ roomId: string }>({
+  roomId: async ({ request }, use) => {
+    const headers = { Origin: cfg.publicURL };
+    const login = await request.post(`${cfg.publicURL}/api/account/login`, {
+      headers, data: { username: cfg.secondUsername, password: cfg.secondPassword },
+    });
+    await expect(login).toBeOK();
+    const room = await request.post(`${cfg.publicURL}/api/rooms`, {
+      headers, data: { name: 'Call layout', mode: 'meeting' },
+    });
+    await expect(room).toBeOK();
+    const { id } = await room.json();
+    try { await use(id); }
+    finally {
+      await expect(await request.post(`${cfg.publicURL}/api/rooms/${id}/close`, { headers })).toBeOK();
+    }
+  },
+});
 test.skip(!enabled, 'Requires isolated native fixture');
-async function join(page: Page, name: string) {
+async function join(page: Page, name: string, roomId: string) {
   await page.goto(cfg.publicURL);
   await page.getByLabel('Your name').fill(name);
-  await page.getByLabel('Room ID or link', { exact: true }).fill(cfg.meeting);
+  await page.getByLabel('Room ID or link', { exact: true }).fill(roomId);
   await page.getByRole('button', { name: 'Join session' }).click();
   await expect(page.locator('.call-connection')).toContainText('connected');
   await expect(page.getByRole('button', { name: 'Microphone', exact: true })).toBeVisible();
 }
-test('a raised hand follows the participant from the main tile to the camera strip', async ({ browser }) => {
+test('a raised hand follows the participant from the main tile to the camera strip', async ({ browser, roomId }) => {
   const speaker = await browser.newPage({ permissions: ['camera', 'microphone'] });
   const viewer = await browser.newPage();
   try {
-    await join(speaker, 'Taylor');
-    await join(viewer, 'Jordan');
+    await join(speaker, 'Taylor', roomId);
+    await join(viewer, 'Jordan', roomId);
     const hand = { name: 'Hand raised', exact: true };
     await speaker.locator('.dock-hand').click();
     await expect(speaker.locator('.participant-filmstrip').getByRole('img', hand)).toBeVisible();
@@ -36,12 +56,12 @@ test('a raised hand follows the participant from the main tile to the camera str
   } finally { await speaker.close(); await viewer.close(); }
 });
 
-test('screen sharing keeps the presentation visible across layout changes', async ({ browser }) => {
+test('screen sharing keeps the presentation visible across layout changes', async ({ browser, roomId }) => {
   const presenter = await browser.newPage({ permissions: ['camera', 'microphone'] });
   const viewer = await browser.newPage({ permissions: ['camera', 'microphone'] });
   try {
-    await join(presenter, 'Morgan');
-    await join(viewer, 'Riley');
+    await join(presenter, 'Morgan', roomId);
+    await join(viewer, 'Riley', roomId);
     const strip = viewer.locator('.participant-filmstrip');
     const chat = viewer.locator('.dock-chat');
     const screen = viewer.locator('.screen-tile');
@@ -111,12 +131,12 @@ test('screen sharing keeps the presentation visible across layout changes', asyn
   } finally { await presenter.close(); await viewer.close(); }
 });
 
-test('floating controls preserve video space and output mute is independent of the microphone', async ({ browser }) => {
+test('floating controls preserve video space and output mute is independent of the microphone', async ({ browser, roomId }) => {
   const one = await browser.newContext({ permissions: ['camera', 'microphone'] });
   const two = await browser.newContext({ permissions: ['camera', 'microphone'] });
   const a = await one.newPage(), b = await two.newPage();
   try {
-    await join(a, 'Taylor');
+    await join(a, 'Taylor', roomId);
     const mic = a.getByRole('button', { name: 'Microphone', exact: true });
     const output = a.getByRole('button', { name: 'Audio output', exact: true });
     await mic.click();
@@ -125,7 +145,7 @@ test('floating controls preserve video space and output mute is independent of t
     await expect(output).toHaveAttribute('aria-pressed', 'false');
     await expect(mic).toHaveAttribute('data-lk-enabled', 'true');
     // A remote audio track arriving after mute must also start inaudible.
-    await join(b, 'Jordan');
+    await join(b, 'Jordan', roomId);
     await b.getByRole('button', { name: 'Microphone', exact: true }).click();
     await b.getByRole('button', { name: 'Camera', exact: true }).click();
     await expect.poll(() => a.locator('audio').count()).toBeGreaterThan(0);
